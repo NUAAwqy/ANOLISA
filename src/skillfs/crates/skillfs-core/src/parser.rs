@@ -241,8 +241,9 @@ fn parse_frontmatter(
             }
             // Name validation
             validate_name(&meta.name, issues);
-            // Description fallback
-            if meta.description.is_empty() {
+            // Description fallback: a whitespace-only value is just as unusable
+            // as an omitted one, matching the package validator's trim().is_empty().
+            if meta.description.trim().is_empty() {
                 meta.description = extract_first_paragraph(body);
                 issues.push("missing description".to_string());
             }
@@ -1102,6 +1103,16 @@ Search the web.
 
         assert_eq!(entry.metadata.description, "Search the web for dogs.");
         assert!(entry.parse_status.is_degraded()); // missing frontmatter
+    }
+
+    #[test]
+    fn test_parse_whitespace_only_description_falls_back_to_first_paragraph() {
+        for desc in ["\"\"", "\"   \"", "\"\\t\\n\""] {
+            let md = format!("---\nname: demo\ndescription: {desc}\n---\n\nDoes a thing.\n");
+            let entry = parse_skill_md(&md, "demo");
+            assert_eq!(entry.metadata.description, "Does a thing.", "{desc}");
+            assert!(entry.parse_status.is_degraded(), "{desc}");
+        }
     }
 
     #[test]
