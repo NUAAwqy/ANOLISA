@@ -473,10 +473,6 @@ one case in a session map, to preserve the previous run history. Restore a
 copy with unique keys or use a new `--output` directory. This also applies
 to `--redo` and `--retry-failed`.
 
-If a number or nesting depth in `run_metadata.json` exceeds the JSON decoder's
-limits, resume stops before overwriting earlier history. Restore readable
-metadata or use a separate output directory.
-
 If a number or nested value in `run/preds.json` exceeds the JSON decoder's
 limits, the runner preserves the file and stops. Check the indicated file
 or select a new output directory before retrying.
@@ -495,6 +491,12 @@ after an upgrade stops after writing the manifest but before replacing
 the legacy result, resume refuses to reuse that result. Run `--redo` again
 to finish the update. For an untouched older run, resume checks the
 manifest hash when available and otherwise falls back to the instance ID.
+
+If a selected case's current input manifest is present but damaged (truncated
+JSON, a non-object, or duplicate fields such as repeated `agent_name`), resume
+stops with a diagnostic naming that manifest before any saved prediction can be
+reused by instance ID. Older runs with no manifest still retain the instance-ID
+fallback.
 
 `--retry-failed` skips only results with `success: true`, so preparation failures,
 agent failures, and missing success values are retried. A successful run means
@@ -679,14 +681,6 @@ the report would overwrite the predictions or a local dataset. The runner
 reserves `predictions.normalized.json` regardless of case. You can refresh an
 existing report if it is a separate regular file. Report symlinks are refused.
 
-Before grading, the runner records the original model name and run ID under
-`.report-owners/` in the evaluation directory. Keep this directory with the
-reports. For example, model `agent.v2` with run ID `test` and model `agent`
-with run ID `v2.test` both produce `agent.v2.test.json`. Only the original
-pair can reuse a reserved name, even after an interrupted run. Older reports
-have no ownership record. Check their origin before the first rerun or use
-a fresh output directory.
-
 When `--subset` points to a local dataset, a relative or `~/` home-prefixed
 path is expanded and resolved from the directory where you invoke the command,
 including when `--output` is elsewhere.
@@ -770,8 +764,10 @@ and keep the original run directory for inspection.
 Only one `evaluate` process can use a given run ID in the same output
 directory at a time. A competing evaluation stops before reading saved
 verdicts or publishing predictions. Wait for the first command to finish
-or choose another `--run-id`. Runs with different IDs can proceed in
-parallel. The files under `evaluate/.evaluation-locks/` stay in place
+or choose another `--run-id`. Runs with different IDs in separate processes
+can proceed in parallel. Within one Python process only one evaluation may run
+at a time because SWE-bench uses a process-wide working directory; an overlapping
+call stops before resolving relative inputs or publishing anything. The files under `evaluate/.evaluation-locks/` stay in place
 after exit. The operating system releases the lock when the process exits.
 Leave those files in place while evaluations are running.
 

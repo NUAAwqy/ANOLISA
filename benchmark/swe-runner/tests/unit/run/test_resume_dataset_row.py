@@ -161,3 +161,41 @@ def test_legacy_result_without_manifest_retains_id_fallback(tmp_path: Path, samp
     agent.name = "cosh"
     assert Orchestrator(agent).run_batch([sample_instance], tmp_path) == []
     agent.prepare_batch.assert_not_called()
+
+
+@pytest.mark.parametrize("retry_failed", [False, True])
+@pytest.mark.parametrize("damaged", [b'{"dataset":', b"[]"])
+def test_damaged_manifest_for_selected_case_stops_before_reuse(
+    tmp_path: Path,
+    sample_instance: SWEInstance,
+    retry_failed: bool,
+    damaged: bytes,
+) -> None:
+    _save_attempt(tmp_path, sample_instance, success=True)
+    result = tmp_path / "results" / f"{sample_instance.instance_id}.json"
+    manifest = next(tmp_path.glob("input-manifests/*/input_manifest.json"))
+    _make_legacy(result, manifest)
+    manifest.write_bytes(damaged)
+    changed = sample_instance.model_copy(update={"base_commit": "revised"})
+    agent = Mock()
+    agent.name = "cosh"
+    with pytest.raises(RunResumeError, match="damaged input manifest") as exc:
+        Orchestrator(agent, retry_failed=retry_failed).run_batch([changed], tmp_path)
+    assert str(manifest) in str(exc.value)
+    agent.prepare_batch.assert_not_called()
+
+
+def test_duplicate_agent_fields_in_manifest_are_rejected_before_starting(
+    tmp_path: Path, sample_instance: SWEInstance
+) -> None:
+    prepared = PreparedAgentRun(sample_instance, Settings(), tmp_path, "prompt", 60, 1)
+    with patch("swe_runner.run.io.input_manifest._runner_git_info", return_value={}):
+        manifest = write_input_manifest(tmp_path, agent_name="cosh", prepared=prepared)
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "duplicate_agent_input_manifest.json"
+    manifest.write_bytes(fixture.read_bytes())
+    agent = Mock()
+    agent.name = "other"
+    with pytest.raises(RunResumeError, match="damaged input manifest") as exc:
+        Orchestrator(agent).run_batch([sample_instance], tmp_path)
+    assert "duplicate field 'agent_name'" in str(exc.value)
+    agent.prepare_batch.assert_not_called()

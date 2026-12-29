@@ -29,7 +29,7 @@ from typing import Any, TextIO
 
 from swe_runner.common.models import InstanceResult, Prediction, SWEInstance
 from swe_runner.common.path_validation import resolve_directory_path, resolve_file_path
-from swe_runner.run.io.input_manifest import dataset_row_digest, is_current_manifest
+from swe_runner.run.io.input_manifest import _manifest_path, dataset_row_digest, is_current_manifest
 from swe_runner.run.io.instance_result_summary import build_instance_result_summary
 from swe_runner.run.io.run_metadata import RunMetadataSnapshot, merge_run_metadata
 
@@ -350,24 +350,42 @@ class RunOutputStore:
             if isinstance(prediction, dict):
                 _check_agent(prediction.get("model_name_or_path"), agent_name, self.predictions_path)
         selected = {case.instance_id: case for case in candidates}
+        selected_manifest_paths = {
+            _manifest_path(self.output_dir, instance_id): instance_id
+            for instance_id in selected
+        }
         manifests: dict[str, dict[str, Any]] = {}
         for path in self.output_dir.glob("input-manifests/*/input_manifest.json"):
             try:
                 manifest = json.loads(path.read_text(encoding="utf-8-sig"))
-            except ValueError:
+            except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+                selected_id = selected_manifest_paths.get(path)
+                if selected_id is not None:
+                    raise RunResumeError(
+                        f"Cannot reuse {selected_id!r}: damaged input manifest {path}: {exc}. "
+                        "Use a separate --output directory or --redo to rerun the selected cases."
+                    ) from exc
                 logger.warning("OUTPUT_LOAD_MANIFEST_SKIP file=%s", path)
                 continue
-            if isinstance(manifest, dict):
-                _check_agent(manifest.get("agent_name"), agent_name, path)
-                instance_id = manifest.get("instance_id")
-                dataset = manifest.get("dataset")
-                if (
-                    isinstance(instance_id, str)
-                    and instance_id in selected
-                    and isinstance(dataset, dict)
-                    and is_current_manifest(self.output_dir, path, instance_id)
-                ):
-                    manifests[instance_id] = dataset
+            if not isinstance(manifest, dict):
+                selected_id = selected_manifest_paths.get(path)
+                if selected_id is not None:
+                    raise RunResumeError(
+                        f"Cannot reuse {selected_id!r}: damaged input manifest {path}: expected a JSON object. "
+                        "Use a separate --output directory or --redo to rerun the selected cases."
+                    )
+                logger.warning("OUTPUT_LOAD_MANIFEST_SKIP file=%s", path)
+                continue
+            _check_agent(manifest.get("agent_name"), agent_name, path)
+            instance_id = manifest.get("instance_id")
+            dataset = manifest.get("dataset")
+            if (
+                isinstance(instance_id, str)
+                and instance_id in selected
+                and isinstance(dataset, dict)
+                and is_current_manifest(self.output_dir, path, instance_id)
+            ):
+                manifests[instance_id] = dataset
 
         attempted: set[str] = set()
         for instance_id, result in self._attempted_results(successful_only, agent_name):
@@ -464,8 +482,6 @@ class RunOutputStore:
             raise RunResumeError(
                 f"{_RUN_METADATA_FILE} has duplicate keys. Restore it or use a new --output directory."
             ) from exc
-        except RunResumeError:
-            raise
         except ValueError as exc:
             logger.warning("RUN_METADATA_LOAD_EXISTING_FAILED file=%s error=%s", self.run_metadata_path, exc)
             return None
@@ -475,15 +491,7 @@ class RunOutputStore:
 def load_run_metadata(path: Path | str) -> dict[str, Any]:
     """Load run metadata JSON from disk."""
     resolved = resolve_file_path(path, label="run_metadata")
-    text = resolved.read_text(encoding="utf-8-sig")
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        raise
-    except (ValueError, RecursionError) as exc:
-        raise RunResumeError(
-            f"JSON decoder limit reached in {resolved}. Restore the metadata or use a new --output directory."
-        ) from exc
+    payload = json.loads(resolved.read_text(encoding="utf-8-sig"))
     if not isinstance(payload, dict):
         raise ValueError(f"Run metadata must be a JSON object: {resolved}")
     return payload
